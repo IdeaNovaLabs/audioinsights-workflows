@@ -1,0 +1,205 @@
+{
+  "id": "5sCNx8gFqjY0N0TG",
+  "name": "[AudioInsights] Health Monitor",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Every 10 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [256, 304]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n  s.id as store_id,\n  s.name as store_name,\n  s.whatsapp_number,\n  MAX(t.segment_timestamp) as last_upload,\n  EXTRACT(EPOCH FROM (NOW() - MAX(t.segment_timestamp)))/60 as minutes_since_last,\n  COUNT(CASE WHEN t.created_at > NOW() - INTERVAL '1 hour' THEN 1 END) as uploads_last_hour\nFROM stores s\nLEFT JOIN transcriptions t ON s.id = t.store_id\nWHERE s.is_active = true\nGROUP BY s.id, s.name, s.whatsapp_number;",
+        "options": {}
+      },
+      "id": "check-uploads",
+      "name": "Check Recent Uploads",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 304],
+      "credentials": {
+        "postgres": {
+          "id": "Z5y2XHqs0Z8CMdY7",
+          "name": "AudioInsights"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "check-gap",
+              "leftValue": "={{ Number($json.minutes_since_last) }}",
+              "rightValue": 15,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-gap",
+      "name": "Gap > 15 min?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [704, 304]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT COUNT(*) as alert_count\nFROM processing_logs \nWHERE store_id = '{{ $json.store_id }}'\n  AND log_type = 'error'\n  AND message LIKE '%No uploads%'\n  AND created_at > NOW() - INTERVAL '30 minutes';",
+        "options": {}
+      },
+      "id": "check-already-alerted",
+      "name": "Check Recent Alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [912, 208],
+      "credentials": {
+        "postgres": {
+          "id": "Z5y2XHqs0Z8CMdY7",
+          "name": "AudioInsights"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "no-recent-alert",
+              "leftValue": "={{ Number($json.alert_count) }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "should-alert",
+      "name": "Should Alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1136, 208]
+    },
+    {
+      "parameters": {
+        "resource": "messages-api",
+        "remoteJid": "={{ $('Check Recent Uploads').item.json.whatsapp_number || 5511992768315 }}",
+        "messageText": "=⚠️ *Alerta AudioInsights*\n\nLoja: {{ $('Check Recent Uploads').item.json.store_name }}\n\n⏰ Nenhum upload nos últimos {{ Math.round($('Check Recent Uploads').item.json.minutes_since_last) }} minutos.\n\nVerifique se o coletor está funcionando.",
+        "options_message": {
+          "delay": 1500
+        }
+      },
+      "id": "send-alert",
+      "name": "Send WhatsApp Alert",
+      "type": "n8n-nodes-evolution-api.evolutionApi",
+      "typeVersion": 1,
+      "position": [1360, 112],
+      "credentials": {
+        "evolutionApi": {
+          "id": "pEF1FiAhsALGGYAn",
+          "name": "Evolution account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO processing_logs (store_id, log_type, log_level, message, metadata)\nVALUES (\n  '{{ $('Check Recent Uploads').item.json.store_id }}',\n  'error',\n  'warning',\n  'No uploads detected - Alert sent',\n  '{\"minutes_since_last\": {{ $('Check Recent Uploads').item.json.minutes_since_last }}, \"alert_sent\": true}'::jsonb\n);",
+        "options": {}
+      },
+      "id": "log-alert",
+      "name": "Log Alert Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1584, 112],
+      "credentials": {
+        "postgres": {
+          "id": "Z5y2XHqs0Z8CMdY7",
+          "name": "AudioInsights"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "all-ok",
+      "name": "All OK",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [912, 400]
+    },
+    {
+      "parameters": {},
+      "id": "already-alerted",
+      "name": "Already Alerted",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1360, 304]
+    }
+  ],
+  "connections": {
+    "Every 10 Minutes": {
+      "main": [[{"node": "Check Recent Uploads", "type": "main", "index": 0}]]
+    },
+    "Check Recent Uploads": {
+      "main": [[{"node": "Gap > 15 min?", "type": "main", "index": 0}]]
+    },
+    "Gap > 15 min?": {
+      "main": [
+        [{"node": "Check Recent Alert", "type": "main", "index": 0}],
+        [{"node": "All OK", "type": "main", "index": 0}]
+      ]
+    },
+    "Check Recent Alert": {
+      "main": [[{"node": "Should Alert?", "type": "main", "index": 0}]]
+    },
+    "Should Alert?": {
+      "main": [
+        [{"node": "Send WhatsApp Alert", "type": "main", "index": 0}],
+        [{"node": "Already Alerted", "type": "main", "index": 0}]
+      ]
+    },
+    "Send WhatsApp Alert": {
+      "main": [[{"node": "Log Alert Sent", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

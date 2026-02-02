@@ -1,0 +1,232 @@
+{
+  "id": "VHHVpmTjx32vCyQF",
+  "name": "[AudioInsights] Hourly Extraction",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {"interval": [{"field": "hours"}]}
+      },
+      "id": "schedule-trigger",
+      "name": "Every Hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [256, 480]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "hour_start", "name": "hour_start", "value": "={{ $now.minus({hours: 1}).startOf('hour').toISO() }}", "type": "string"},
+            {"id": "hour_end", "name": "hour_end", "value": "={{ $now.minus({hours: 1}).endOf('hour').toISO() }}", "type": "string"},
+            {"id": "extraction_hour", "name": "extraction_hour", "value": "={{ $now.minus({hours: 1}).startOf('hour').toISO() }}", "type": "string"},
+            {"id": "extraction_date", "name": "extraction_date", "value": "={{ $now.minus({hours: 1}).toFormat('yyyy-MM-dd') }}", "type": "string"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-time-range",
+      "name": "Set Time Range",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [480, 480]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, name, timezone FROM stores WHERE is_active = true;",
+        "options": {}
+      },
+      "id": "get-stores",
+      "name": "Get Active Stores",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [704, 480],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {"options": {"reset": true}},
+      "id": "loop-stores",
+      "name": "Loop Stores",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [928, 480]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n  transcription_text,\n  camera_id,\n  segment_timestamp,\n  word_count\nFROM transcriptions \nWHERE store_id = '{{ $json.id }}'\n  AND segment_timestamp >= '{{ $('Set Time Range').item.json.hour_start }}'::timestamptz\n  AND segment_timestamp < '{{ $('Set Time Range').item.json.hour_end }}'::timestamptz\n  AND status = 'completed'\n  AND transcription_text IS NOT NULL\n  AND transcription_text != ''\nORDER BY segment_timestamp;",
+        "options": {}
+      },
+      "id": "get-transcriptions",
+      "name": "Get Hour Transcriptions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1152, 240],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "loose"},
+          "conditions": [{"id": "check-length", "leftValue": "={{ $input.all().length }}", "rightValue": 0, "operator": {"type": "number", "operation": "gt"}}],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-has-data",
+      "name": "Has Transcriptions?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1376, 240]
+    },
+    {
+      "parameters": {"aggregate": "aggregateAllItemData", "destinationFieldName": "transcriptions", "options": {}},
+      "id": "aggregate",
+      "name": "Aggregate Transcriptions",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [1600, 144]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "store_id", "name": "store_id", "value": "={{ $('Loop Stores').item.json.id }}", "type": "string"},
+            {"id": "store_name", "name": "store_name", "value": "={{ $('Loop Stores').item.json.name }}", "type": "string"},
+            {"id": "extraction_hour", "name": "extraction_hour", "value": "={{ $('Set Time Range').item.json.extraction_hour }}", "type": "string"},
+            {"id": "extraction_date", "name": "extraction_date", "value": "={{ $('Set Time Range').item.json.extraction_date }}", "type": "string"},
+            {"id": "transcription_count", "name": "transcription_count", "value": "={{ $json.transcriptions.length }}", "type": "number"},
+            {"id": "total_words", "name": "total_words", "value": "={{ $json.transcriptions.reduce((sum, t) => sum + (t.word_count || 0), 0) }}", "type": "number"},
+            {"id": "all_text", "name": "all_text", "value": "={{ $json.transcriptions.map(t => t.transcription_text).join('\\n---\\n') }}", "type": "string"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "build-prompt",
+      "name": "Build Extraction Prompt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1824, 144]
+    },
+    {
+      "parameters": {},
+      "id": "no-data",
+      "name": "No Data This Hour",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1600, 336]
+    },
+    {
+      "parameters": {
+        "modelId": {"__rl": true, "value": "gpt-4o-mini", "mode": "list"},
+        "messages": {
+          "values": [
+            {"content": "Voce e um extrator de entidades de conversas em lojas. Seja preciso e objetivo. Responda APENAS com JSON valido."},
+            {"content": "=Extraia entidades das transcricoes de conversas da loja \"{{ $json.store_name }}\".\n\nTRANSCRICOES:\n{{ $json.all_text }}\n\nExtraia e retorne um JSON com questions, complaints, compliments, product_mentions e metrics.", "role": "system"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "llm-entities",
+      "name": "LLM 1: Entity Extraction",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [2048, 48],
+      "credentials": {"openAiApi": {"id": "SxljTDk2A9fkU9Q9", "name": "OpenAi account"}}
+    },
+    {
+      "parameters": {
+        "modelId": {"__rl": true, "value": "gpt-5-mini", "mode": "list"},
+        "messages": {
+          "values": [
+            {"content": "Voce e um consultor estrategico de varejo especializado em lojas de produtos naturais."},
+            {"content": "=Analise estrategicamente as conversas da loja \"{{ $json.store_name }}\".\n\nTRANSCRICOES:\n{{ $json.all_text }}\n\nIdentifique opportunities, action_items, patterns e strategic_summary.", "role": "system"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "llm-strategic",
+      "name": "LLM 2: Strategic Analysis",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [2048, 240],
+      "credentials": {"openAiApi": {"id": "gFBtQ3FHxFqrO7iL", "name": "OpenAi WhatsAgents"}}
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [{"id": "entities", "name": "entities", "value": "={{ JSON.parse($json.message.content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim()) }}", "type": "object"}]
+        },
+        "options": {"dotNotation": false}
+      },
+      "id": "parse-entities",
+      "name": "Parse Entities",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2400, 48]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [{"id": "strategic", "name": "strategic", "value": "={{ JSON.parse($json.message.content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim()) }}", "type": "object"}]
+        },
+        "options": {"dotNotation": false}
+      },
+      "id": "parse-strategic",
+      "name": "Parse Strategic",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2400, 240]
+    },
+    {
+      "parameters": {"mode": "combine", "combineBy": "combineByPosition", "options": {}},
+      "id": "merge-results",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [2624, 144]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO hourly_extractions (...) VALUES (...) ON CONFLICT (store_id, extraction_hour) DO UPDATE SET ... RETURNING id;",
+        "options": {}
+      },
+      "id": "save-extraction",
+      "name": "Save Hourly Extraction",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [3072, 144],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {},
+      "id": "done",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [3520, 320]
+    }
+  ],
+  "connections": {
+    "Every Hour": {"main": [[{"node": "Set Time Range", "type": "main", "index": 0}]]},
+    "Set Time Range": {"main": [[{"node": "Get Active Stores", "type": "main", "index": 0}]]},
+    "Get Active Stores": {"main": [[{"node": "Loop Stores", "type": "main", "index": 0}]]},
+    "Loop Stores": {"main": [[], [{"node": "Get Hour Transcriptions", "type": "main", "index": 0}]]},
+    "Get Hour Transcriptions": {"main": [[{"node": "Has Transcriptions?", "type": "main", "index": 0}]]},
+    "Has Transcriptions?": {"main": [[{"node": "Aggregate Transcriptions", "type": "main", "index": 0}], [{"node": "No Data This Hour", "type": "main", "index": 0}]]},
+    "Aggregate Transcriptions": {"main": [[{"node": "Build Extraction Prompt", "type": "main", "index": 0}]]},
+    "Build Extraction Prompt": {"main": [[{"node": "LLM 1: Entity Extraction", "type": "main", "index": 0}, {"node": "LLM 2: Strategic Analysis", "type": "main", "index": 0}]]},
+    "LLM 1: Entity Extraction": {"main": [[{"node": "Parse Entities", "type": "main", "index": 0}]]},
+    "LLM 2: Strategic Analysis": {"main": [[{"node": "Parse Strategic", "type": "main", "index": 0}]]},
+    "Parse Entities": {"main": [[{"node": "Merge Results", "type": "main", "index": 0}]]},
+    "Parse Strategic": {"main": [[{"node": "Merge Results", "type": "main", "index": 1}]]},
+    "Merge Results": {"main": [[{"node": "Save Hourly Extraction", "type": "main", "index": 0}]]}
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": true
+  }
+}

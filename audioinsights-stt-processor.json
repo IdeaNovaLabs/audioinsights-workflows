@@ -1,0 +1,218 @@
+{
+  "id": "gtwJFeGr4th55QbU",
+  "name": "[AudioInsights] STT Processor",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "minutes"}]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule 5min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [256, 304]
+    },
+    {
+      "parameters": {
+        "resource": "bucket",
+        "operation": "search",
+        "bucketName": "storespeech-audio",
+        "returnAll": false,
+        "limit": 100,
+        "additionalFields": {
+          "prefix": "={{ 'loja-guarda-natural/' + $now.toFormat('yyyy-MM-dd') + '/' }}"
+        }
+      },
+      "id": "list-s3-files",
+      "name": "List S3 Files",
+      "type": "n8n-nodes-base.awsS3",
+      "typeVersion": 2,
+      "position": [480, 304],
+      "credentials": {
+        "aws": {"id": "cWQnyROkh7XUvQlv", "name": "AWS (IAM) account"}
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "strict"},
+          "conditions": [
+            {
+              "id": "check-wav",
+              "leftValue": "={{ $json.Key }}",
+              "rightValue": ".wav",
+              "operator": {"type": "string", "operation": "endsWith"}
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-wav",
+      "name": "Filter WAV Files",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [704, 304]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "s3_key", "name": "s3_key", "value": "={{ $json.Key }}", "type": "string"},
+            {"id": "store_id", "name": "store_id", "value": "={{ $json.Key.split('/')[0] }}", "type": "string"},
+            {"id": "date", "name": "date", "value": "={{ $json.Key.split('/')[1] }}", "type": "string"},
+            {"id": "camera_id", "name": "camera_id", "value": "={{ $json.Key.split('/')[2] }}", "type": "string"},
+            {"id": "filename", "name": "filename", "value": "={{ $json.Key.split('/')[3] }}", "type": "string"},
+            {"id": "file_size", "name": "file_size", "value": "={{ $json.Size }}", "type": "number"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "parse-s3-key",
+      "name": "Parse S3 Key",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [912, 304]
+    },
+    {
+      "id": "get-existing-keys",
+      "name": "Get Existing Keys",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [912, 500],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s3_key FROM transcriptions WHERE status = 'completed';",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}
+      }
+    },
+    {
+      "id": "compare-new-files",
+      "name": "Filter New Files",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [1136, 400],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByFields",
+        "joinMode": "keepNonMatches",
+        "fieldsToMatchString": "s3_key",
+        "outputDataFrom": "input1",
+        "options": {}
+      }
+    },
+    {
+      "id": "limit-5",
+      "name": "Limit 5 Files",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [1360, 400],
+      "parameters": {"maxItems": 5, "keep": "firstItems"}
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO transcriptions (store_id, camera_id, s3_key, segment_filename, segment_timestamp, status)\nVALUES (\n  '{{ $json.store_id }}',\n  '{{ $json.camera_id }}',\n  '{{ $json.s3_key }}',\n  '{{ $json.filename }}',\n  NOW(),\n  'processing'\n)\nON CONFLICT (s3_key) DO UPDATE SET status = 'processing'\nRETURNING id, store_id, camera_id, s3_key, segment_filename;",
+        "options": {}
+      },
+      "id": "insert-pending",
+      "name": "Insert Pending Record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1584, 400],
+      "credentials": {
+        "postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}
+      }
+    },
+    {
+      "parameters": {
+        "bucketName": "storespeech-audio",
+        "fileKey": "={{ $json.s3_key }}"
+      },
+      "id": "download-s3",
+      "name": "Download from S3",
+      "type": "n8n-nodes-base.awsS3",
+      "typeVersion": 2,
+      "position": [1808, 400],
+      "credentials": {
+        "aws": {"id": "cWQnyROkh7XUvQlv", "name": "AWS (IAM) account"}
+      }
+    },
+    {
+      "parameters": {
+        "resource": "audio",
+        "operation": "transcribe",
+        "options": {"language": "pt"}
+      },
+      "id": "whisper-api",
+      "name": "Whisper Transcription",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.1,
+      "position": [2032, 400],
+      "credentials": {
+        "openAiApi": {"id": "gFBtQ3FHxFqrO7iL", "name": "OpenAi WhatsAgents"}
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE transcriptions\nSET \n  transcription_text = '{{ ($json.text || '').replace(/'/g, \"''\") }}',\n  transcription_language = 'pt',\n  transcription_duration_ms = {{ Math.round(($json.usage.seconds || 0) * 1000) }},\n  word_count = {{ ($json.text || '').split(' ').filter(w => w).length }},\n  status = 'completed',\n  processed_at = NOW()\nWHERE s3_key = '{{ $('Insert Pending Record').item.json.s3_key }}';",
+        "options": {}
+      },
+      "id": "update-transcription",
+      "name": "Save Transcription",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2256, 400],
+      "credentials": {
+        "postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}
+      }
+    }
+  ],
+  "connections": {
+    "Schedule 5min": {
+      "main": [[
+        {"node": "List S3 Files", "type": "main", "index": 0},
+        {"node": "Get Existing Keys", "type": "main", "index": 0}
+      ]]
+    },
+    "List S3 Files": {
+      "main": [[{"node": "Filter WAV Files", "type": "main", "index": 0}]]
+    },
+    "Filter WAV Files": {
+      "main": [[{"node": "Parse S3 Key", "type": "main", "index": 0}]]
+    },
+    "Parse S3 Key": {
+      "main": [[{"node": "Filter New Files", "type": "main", "index": 0}]]
+    },
+    "Get Existing Keys": {
+      "main": [[{"node": "Filter New Files", "type": "main", "index": 1}]]
+    },
+    "Filter New Files": {
+      "main": [[{"node": "Limit 5 Files", "type": "main", "index": 0}]]
+    },
+    "Limit 5 Files": {
+      "main": [[{"node": "Insert Pending Record", "type": "main", "index": 0}]]
+    },
+    "Insert Pending Record": {
+      "main": [[{"node": "Download from S3", "type": "main", "index": 0}]]
+    },
+    "Download from S3": {
+      "main": [[{"node": "Whisper Transcription", "type": "main", "index": 0}]]
+    },
+    "Whisper Transcription": {
+      "main": [[{"node": "Save Transcription", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

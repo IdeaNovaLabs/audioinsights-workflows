@@ -1,0 +1,233 @@
+{
+  "id": "mvRkR9wkalvfTOAg",
+  "name": "[AudioInsights] Daily Insights Consolidation",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {"interval": [{"field": "cronExpression", "expression": "0 23 * * *"}]}
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule 22h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [256, 592]
+    },
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [256, 400]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [{"id": "target_date", "name": "target_date", "value": "={{ $now.toFormat('yyyy-MM-dd') }}", "type": "string"}]
+        },
+        "options": {}
+      },
+      "id": "set-target-date",
+      "name": "Set Target Date",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [480, 544]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, name, whatsapp_number, timezone FROM stores WHERE is_active = true;",
+        "options": {}
+      },
+      "id": "get-stores",
+      "name": "Get Active Stores",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [704, 544],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {"options": {"reset": true}},
+      "id": "loop-stores",
+      "name": "Loop Stores",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [928, 544]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT \n  id, extraction_hour, transcription_count, estimated_conversations,\n  total_words, questions, complaints, compliments, opportunities,\n  product_mentions, sentiment_score, sentiment_label\nFROM hourly_extractions \nWHERE store_id = '{{ $json.id }}'\n  AND extraction_date = '{{ $('Set Target Date').item.json.target_date }}'::date\nORDER BY extraction_hour;",
+        "options": {}
+      },
+      "id": "get-extractions",
+      "name": "Get Hourly Extractions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1152, 304],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "loose"},
+          "conditions": [{"id": "check-length", "leftValue": "={{ $input.all().length }}", "rightValue": 0, "operator": {"type": "number", "operation": "gt"}}],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-has-data",
+      "name": "Has Extractions?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1376, 304]
+    },
+    {
+      "parameters": {"aggregate": "aggregateAllItemData", "destinationFieldName": "hourly_data", "options": {}},
+      "id": "aggregate",
+      "name": "Aggregate Extractions",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [1600, 208]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "store_id", "name": "store_id", "value": "={{ $('Loop Stores').item.json.id }}", "type": "string"},
+            {"id": "store_name", "name": "store_name", "value": "={{ $('Loop Stores').item.json.name }}", "type": "string"},
+            {"id": "whatsapp_number", "name": "whatsapp_number", "value": "={{ $('Loop Stores').item.json.whatsapp_number }}", "type": "string"},
+            {"id": "target_date", "name": "target_date", "value": "={{ $('Set Target Date').item.json.target_date }}", "type": "string"},
+            {"id": "total_transcriptions", "name": "total_transcriptions", "value": "={{ $json.hourly_data.reduce((sum, h) => sum + (h.transcription_count || 0), 0) }}", "type": "number"},
+            {"id": "total_conversations", "name": "total_conversations", "value": "={{ $json.hourly_data.reduce((sum, h) => sum + (h.estimated_conversations || 0), 0) }}", "type": "number"},
+            {"id": "all_questions", "name": "all_questions", "value": "={{ JSON.stringify($json.hourly_data.flatMap(h => h.questions || [])) }}", "type": "string"},
+            {"id": "all_complaints", "name": "all_complaints", "value": "={{ JSON.stringify($json.hourly_data.flatMap(h => h.complaints || [])) }}", "type": "string"},
+            {"id": "all_opportunities", "name": "all_opportunities", "value": "={{ JSON.stringify($json.hourly_data.flatMap(h => h.opportunities || [])) }}", "type": "string"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "prepare-consolidation",
+      "name": "Prepare Consolidation Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1824, 208]
+    },
+    {
+      "parameters": {
+        "modelId": {"__rl": true, "value": "gpt-5-mini", "mode": "list"},
+        "messages": {"values": [{"content": "Daily consolidation system prompt..."}, {"content": "={{ $json.prompt }}", "role": "user"}]},
+        "options": {"maxTokens": 3000, "temperature": 0.3}
+      },
+      "id": "call-llm",
+      "name": "GPT-4o-mini Consolidation",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [2272, 208],
+      "credentials": {"openAiApi": {"id": "gFBtQ3FHxFqrO7iL", "name": "OpenAi WhatsAgents"}}
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [{"id": "consolidated", "name": "consolidated", "value": "={{ JSON.parse($json.message.content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim()) }}", "type": "object"}]
+        },
+        "options": {"dotNotation": false}
+      },
+      "id": "parse-response",
+      "name": "Parse JSON Response",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2624, 208]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO daily_insights (...) VALUES (...) ON CONFLICT (store_id, insight_date) DO UPDATE SET ... RETURNING id;",
+        "options": {}
+      },
+      "id": "save-insights",
+      "name": "Save Daily Insights",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2848, 208],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "message", "name": "message", "value": "=*Resumo Diario - {{ store_name }}*\n_{{ target_date }}_\n\n{{ summary }}\n\n_Baseado em {{ total_conversations }} conversas | AudioInsights_", "type": "string"},
+            {"id": "phone", "name": "phone", "value": "={{ whatsapp_number }}", "type": "string"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "format-whatsapp",
+      "name": "Format WhatsApp Message",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [3072, 208]
+    },
+    {
+      "parameters": {
+        "resource": "messages-api",
+        "instanceName": "audioinsights",
+        "remoteJid": "={{ $json.phone }}",
+        "messageText": "={{ $json.message }}",
+        "options_message": {"delay": 1500}
+      },
+      "id": "send-whatsapp",
+      "name": "Send WhatsApp",
+      "type": "n8n-nodes-evolution-api.evolutionApi",
+      "typeVersion": 1,
+      "position": [3296, 208],
+      "credentials": {"evolutionApi": {"id": "pEF1FiAhsALGGYAn", "name": "Evolution account"}},
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE daily_insights SET whatsapp_sent = true, whatsapp_sent_at = NOW() WHERE store_id = $1 AND insight_date = $2::date;",
+        "options": {}
+      },
+      "id": "update-sent",
+      "name": "Mark as Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [3520, 384],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {},
+      "id": "no-data",
+      "name": "No Data Today",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1600, 400]
+    }
+  ],
+  "connections": {
+    "Schedule 22h": {"main": [[{"node": "Set Target Date", "type": "main", "index": 0}]]},
+    "Manual Trigger": {"main": [[{"node": "Set Target Date", "type": "main", "index": 0}]]},
+    "Set Target Date": {"main": [[{"node": "Get Active Stores", "type": "main", "index": 0}]]},
+    "Get Active Stores": {"main": [[{"node": "Loop Stores", "type": "main", "index": 0}]]},
+    "Loop Stores": {"main": [[], [{"node": "Get Hourly Extractions", "type": "main", "index": 0}]]},
+    "Get Hourly Extractions": {"main": [[{"node": "Has Extractions?", "type": "main", "index": 0}]]},
+    "Has Extractions?": {"main": [[{"node": "Aggregate Extractions", "type": "main", "index": 0}], [{"node": "No Data Today", "type": "main", "index": 0}]]},
+    "Aggregate Extractions": {"main": [[{"node": "Prepare Consolidation Data", "type": "main", "index": 0}]]},
+    "Prepare Consolidation Data": {"main": [[{"node": "GPT-4o-mini Consolidation", "type": "main", "index": 0}]]},
+    "GPT-4o-mini Consolidation": {"main": [[{"node": "Parse JSON Response", "type": "main", "index": 0}]]},
+    "Parse JSON Response": {"main": [[{"node": "Save Daily Insights", "type": "main", "index": 0}]]},
+    "Save Daily Insights": {"main": [[{"node": "Format WhatsApp Message", "type": "main", "index": 0}]]},
+    "Format WhatsApp Message": {"main": [[{"node": "Send WhatsApp", "type": "main", "index": 0}]]},
+    "Send WhatsApp": {"main": [[{"node": "Mark as Sent", "type": "main", "index": 0}]]},
+    "Mark as Sent": {"main": [[{"node": "Loop Stores", "type": "main", "index": 0}]]},
+    "No Data Today": {"main": [[{"node": "Loop Stores", "type": "main", "index": 0}]]}
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": true
+  }
+}

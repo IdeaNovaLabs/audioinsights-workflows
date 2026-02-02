@@ -1,0 +1,130 @@
+{
+  "id": "qka93P6bawpq2Bx5",
+  "name": "[AudioInsights] Batch Reprocess Extractions",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [256, 448]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT\n  DATE_TRUNC('hour', segment_timestamp) as extraction_hour,\n  DATE(segment_timestamp AT TIME ZONE 'America/Sao_Paulo') as extraction_date,\n  store_id\nFROM transcriptions\nWHERE status = 'completed'\n  AND transcription_text IS NOT NULL\n  AND transcription_text != ''\n  AND DATE(segment_timestamp AT TIME ZONE 'America/Sao_Paulo') = (NOW() AT TIME ZONE 'America/Sao_Paulo')::DATE\nORDER BY extraction_hour;",
+        "options": {}
+      },
+      "id": "get-hours",
+      "name": "Get Hours to Process",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 448],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {"options": {"reset": false}},
+      "id": "loop-hours",
+      "name": "Loop Hours",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [704, 448]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT \n  t.transcription_text,\n  t.camera_id,\n  t.segment_timestamp,\n  t.word_count,\n  s.name as store_name\nFROM transcriptions t\nJOIN stores s ON s.id = t.store_id\nWHERE t.store_id = '{{ $('Loop Hours').item.json.store_id }}'\n  AND DATE_TRUNC('hour', t.segment_timestamp) = '{{ $('Loop Hours').item.json.extraction_hour }}'::timestamptz\n  AND t.status = 'completed'\n  AND t.transcription_text IS NOT NULL\n  AND t.transcription_text != ''\nORDER BY t.segment_timestamp;",
+        "options": {}
+      },
+      "id": "get-transcriptions",
+      "name": "Get Hour Transcriptions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1152, 304],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {"aggregate": "aggregateAllItemData", "destinationFieldName": "transcriptions", "options": {}},
+      "id": "aggregate",
+      "name": "Aggregate Transcriptions",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [1376, 304]
+    },
+    {
+      "parameters": {
+        "modelId": {"__rl": true, "value": "gpt-4o-mini", "mode": "list"},
+        "messages": {"values": [{"content": "Entity extraction prompt..."}, {"content": "={{ $json.all_text }}", "role": "user"}]},
+        "options": {"maxTokens": 2500}
+      },
+      "id": "llm-entities",
+      "name": "LLM 1: Entity Extraction",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1824, 208],
+      "credentials": {"openAiApi": {"id": "SxljTDk2A9fkU9Q9", "name": "OpenAi account"}}
+    },
+    {
+      "parameters": {
+        "modelId": {"__rl": true, "value": "gpt-5-mini", "mode": "list"},
+        "messages": {"values": [{"content": "Strategic analysis prompt..."}, {"content": "={{ $json.all_text }}", "role": "user"}]},
+        "options": {"maxTokens": 2500}
+      },
+      "id": "llm-strategic",
+      "name": "LLM 2: Strategic Analysis",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1824, 400],
+      "credentials": {"openAiApi": {"id": "gFBtQ3FHxFqrO7iL", "name": "OpenAi WhatsAgents"}}
+    },
+    {
+      "parameters": {"mode": "combine", "combineBy": "combineByPosition", "options": {}},
+      "id": "merge-results",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [2400, 304]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO hourly_extractions (...) VALUES (...) ON CONFLICT (store_id, extraction_hour) DO UPDATE SET ... RETURNING id;",
+        "options": {}
+      },
+      "id": "save-extraction",
+      "name": "Save Hourly Extraction",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2848, 304],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {},
+      "id": "done",
+      "name": "Done - Next Hour",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [3072, 544]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {"main": [[{"node": "Get Hours to Process", "type": "main", "index": 0}]]},
+    "Get Hours to Process": {"main": [[{"node": "Loop Hours", "type": "main", "index": 0}]]},
+    "Loop Hours": {"main": [[], [{"node": "Get Hour Transcriptions", "type": "main", "index": 0}]]},
+    "Get Hour Transcriptions": {"main": [[{"node": "Aggregate Transcriptions", "type": "main", "index": 0}]]},
+    "Aggregate Transcriptions": {"main": [[{"node": "LLM 1: Entity Extraction", "type": "main", "index": 0}, {"node": "LLM 2: Strategic Analysis", "type": "main", "index": 0}]]},
+    "LLM 1: Entity Extraction": {"main": [[{"node": "Merge Results", "type": "main", "index": 0}]]},
+    "LLM 2: Strategic Analysis": {"main": [[{"node": "Merge Results", "type": "main", "index": 1}]]},
+    "Merge Results": {"main": [[{"node": "Save Hourly Extraction", "type": "main", "index": 0}]]},
+    "Save Hourly Extraction": {"main": [[{"node": "Done - Next Hour", "type": "main", "index": 0}]]},
+    "Done - Next Hour": {"main": [[{"node": "Loop Hours", "type": "main", "index": 0}]]}
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": true,
+    "executionTimeout": 3600
+  }
+}
