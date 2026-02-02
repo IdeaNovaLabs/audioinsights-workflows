@@ -1,0 +1,264 @@
+{
+  "id": "rtc-coaching-01",
+  "name": "[AudioInsights] Real-time Coaching Pipeline",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "coaching/transcription",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "New Transcription Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [256, 304],
+      "webhookId": "coaching-transcription"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "loose"},
+          "conditions": [
+            {
+              "id": "check-seller",
+              "leftValue": "={{ $json.seller_id }}",
+              "rightValue": "",
+              "operator": {"type": "string", "operation": "isNotEmpty"}
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-seller-id",
+      "name": "Has Seller ID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [480, 304]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.*, st.name as store_name, st.playbook_config\nFROM sellers s\nJOIN stores st ON st.id = s.store_id\nWHERE s.id = '{{ $json.seller_id }}'\n  AND s.is_active = true;",
+        "options": {}
+      },
+      "id": "get-seller-context",
+      "name": "Get Seller Context",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [704, 208],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "seller_id", "name": "context.seller_id", "value": "={{ $('New Transcription Webhook').item.json.seller_id }}", "type": "string"},
+            {"id": "seller_name", "name": "context.seller_name", "value": "={{ $json.name }}", "type": "string"},
+            {"id": "store_id", "name": "context.store_id", "value": "={{ $json.store_id }}", "type": "string"},
+            {"id": "transcription", "name": "context.transcription", "value": "={{ $('New Transcription Webhook').item.json.transcription_text }}", "type": "string"},
+            {"id": "playbook", "name": "context.playbook", "value": "={{ $json.playbook_config }}", "type": "object"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "build-context",
+      "name": "Build Analysis Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [928, 208]
+    },
+    {
+      "parameters": {
+        "modelId": {"__rl": true, "value": "gpt-4o-mini", "mode": "list"},
+        "messages": {
+          "values": [
+            {
+              "content": "Você é um coach de vendas em tempo real. Analise a transcrição e identifique:\n1. Oportunidades de upsell/cross-sell\n2. Sinais de objeção do cliente\n3. Momentos de fechamento\n4. Aderência ao playbook\n\nResponda em JSON com:\n{\n  \"tips\": [{\"type\": \"upsell|objection|closing|playbook\", \"priority\": \"high|medium|low\", \"message\": \"...\", \"action\": \"...\"}],\n  \"playbook_score\": 0-100,\n  \"sentiment\": 0-1,\n  \"current_stage\": \"greeting|needs|benefits|objections|closing\"\n}"
+            },
+            {
+              "content": "=Vendedor: {{ $json.context.seller_name }}\nLoja: {{ $json.context.store_id }}\n\nTranscrição:\n{{ $json.context.transcription }}\n\nPlaybook da loja:\n{{ JSON.stringify($json.context.playbook) }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {"maxTokens": 1000, "temperature": 0.3}
+      },
+      "id": "llm-coaching",
+      "name": "LLM: Real-time Analysis",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1152, 208],
+      "credentials": {"openAiApi": {"id": "gFBtQ3FHxFqrO7iL", "name": "OpenAi WhatsAgents"}}
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "analysis", "name": "analysis", "value": "={{ JSON.parse($json.message.content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim()) }}", "type": "object"}
+          ]
+        },
+        "options": {"dotNotation": false}
+      },
+      "id": "parse-analysis",
+      "name": "Parse Analysis",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1376, 208]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "loose"},
+          "conditions": [
+            {
+              "id": "has-tips",
+              "leftValue": "={{ $json.analysis.tips?.length > 0 }}",
+              "rightValue": true,
+              "operator": {"type": "boolean", "operation": "equals"}
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "has-tips",
+      "name": "Has Tips?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1600, 208]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO coaching_tips (seller_id, transcription_id, tip_type, message, context, priority)\nSELECT \n  '{{ $('Build Analysis Context').item.json.context.seller_id }}',\n  {{ $('New Transcription Webhook').item.json.transcription_id }},\n  tip->>'type',\n  tip->>'message',\n  tip->>'action',\n  tip->>'priority'\nFROM jsonb_array_elements('{{ JSON.stringify($json.analysis.tips) }}'::jsonb) as tip\nRETURNING id, tip_type, message;",
+        "options": {}
+      },
+      "id": "save-tips",
+      "name": "Save Coaching Tips",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1824, 112],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "loose"},
+          "conditions": [
+            {
+              "id": "high-priority",
+              "leftValue": "={{ $json.analysis.tips?.some(t => t.priority === 'high') }}",
+              "rightValue": true,
+              "operator": {"type": "boolean", "operation": "equals"}
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-priority",
+      "name": "High Priority?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2048, 112]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PUSHER_URL || 'https://api.pusher.com' }}/apps/{{ $env.PUSHER_APP_ID }}/events",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {"name": "channel", "value": "=seller-{{ $('Build Analysis Context').item.json.context.seller_id }}"},
+            {"name": "name", "value": "coaching-tip"},
+            {"name": "data", "value": "={{ JSON.stringify($json.analysis.tips.filter(t => t.priority === 'high')[0]) }}"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "push-notification",
+      "name": "Push Real-time Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2272, 16],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE seller_conversations\nSET \n  playbook_score = {{ $json.analysis.playbook_score }},\n  sentiment_achieved = {{ $json.analysis.sentiment }},\n  current_stage = '{{ $json.analysis.current_stage }}'\nWHERE seller_id = '{{ $('Build Analysis Context').item.json.context.seller_id }}'\n  AND transcription_id = {{ $('New Transcription Webhook').item.json.transcription_id }};",
+        "options": {}
+      },
+      "id": "update-conversation",
+      "name": "Update Conversation Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1824, 304],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "status", "value": "processed"},
+            {"name": "tips_count", "value": "={{ $('Parse Analysis').item.json.analysis.tips?.length || 0 }}"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "response-success",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2496, 208]
+    },
+    {
+      "parameters": {},
+      "id": "no-seller",
+      "name": "No Seller - Skip",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [704, 400]
+    }
+  ],
+  "connections": {
+    "New Transcription Webhook": {"main": [[{"node": "Has Seller ID?", "type": "main", "index": 0}]]},
+    "Has Seller ID?": {
+      "main": [
+        [{"node": "Get Seller Context", "type": "main", "index": 0}],
+        [{"node": "No Seller - Skip", "type": "main", "index": 0}]
+      ]
+    },
+    "Get Seller Context": {"main": [[{"node": "Build Analysis Context", "type": "main", "index": 0}]]},
+    "Build Analysis Context": {"main": [[{"node": "LLM: Real-time Analysis", "type": "main", "index": 0}]]},
+    "LLM: Real-time Analysis": {"main": [[{"node": "Parse Analysis", "type": "main", "index": 0}]]},
+    "Parse Analysis": {"main": [[{"node": "Has Tips?", "type": "main", "index": 0}, {"node": "Update Conversation Metrics", "type": "main", "index": 0}]]},
+    "Has Tips?": {
+      "main": [
+        [{"node": "Save Coaching Tips", "type": "main", "index": 0}],
+        [{"node": "Success Response", "type": "main", "index": 0}]
+      ]
+    },
+    "Save Coaching Tips": {"main": [[{"node": "Check Priority?", "type": "main", "index": 0}]]},
+    "Check Priority?": {
+      "main": [
+        [{"node": "Push Real-time Notification", "type": "main", "index": 0}],
+        [{"node": "Success Response", "type": "main", "index": 0}]
+      ]
+    },
+    "Push Real-time Notification": {"main": [[{"node": "Success Response", "type": "main", "index": 0}]]},
+    "Update Conversation Metrics": {"main": [[{"node": "Success Response", "type": "main", "index": 0}]]}
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": true,
+    "executionTimeout": 30
+  }
+}

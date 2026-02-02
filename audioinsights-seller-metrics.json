@@ -1,0 +1,166 @@
+{
+  "id": "seller-metrics-01",
+  "name": "[AudioInsights] Seller Daily Metrics Aggregation",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {"interval": [{"field": "cronExpression", "expression": "0 0 * * *"}]}
+      },
+      "id": "schedule-trigger",
+      "name": "Daily at Midnight",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [256, 304]
+    },
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [256, 112]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "target_date", "name": "target_date", "value": "={{ $now.minus({days: 1}).toFormat('yyyy-MM-dd') }}", "type": "string"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-target-date",
+      "name": "Set Target Date (Yesterday)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [480, 208]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT s.id as seller_id, s.name, s.store_id, st.name as store_name\nFROM sellers s\nJOIN stores st ON st.id = s.store_id\nWHERE s.is_active = true\n  AND st.is_active = true;",
+        "options": {}
+      },
+      "id": "get-active-sellers",
+      "name": "Get Active Sellers",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [704, 208],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {"options": {"reset": true}},
+      "id": "loop-sellers",
+      "name": "Loop Sellers",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [928, 208]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT \n  COUNT(*) as conversation_count,\n  AVG(playbook_score) as avg_playbook_score,\n  AVG(sentiment_achieved) as avg_sentiment,\n  SUM(CASE WHEN upsell_attempted THEN 1 ELSE 0 END) as upsell_attempts,\n  SUM(CASE WHEN upsell_succeeded THEN 1 ELSE 0 END) as upsell_successes\nFROM seller_conversations\nWHERE seller_id = '{{ $json.seller_id }}'\n  AND DATE(created_at AT TIME ZONE 'America/Sao_Paulo') = '{{ $('Set Target Date (Yesterday)').item.json.target_date }}'::date;",
+        "options": {}
+      },
+      "id": "get-conversation-metrics",
+      "name": "Get Conversation Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1152, 112],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT \n  COUNT(CASE WHEN tip_type = 'upsell' THEN 1 END) as upsell_tips,\n  COUNT(CASE WHEN tip_type = 'objection' THEN 1 END) as objection_tips,\n  COUNT(CASE WHEN tip_type = 'closing' THEN 1 END) as closing_tips,\n  COUNT(CASE WHEN acted_upon THEN 1 END) as tips_acted\nFROM coaching_tips\nWHERE seller_id = '{{ $('Loop Sellers').item.json.seller_id }}'\n  AND DATE(created_at AT TIME ZONE 'America/Sao_Paulo') = '{{ $('Set Target Date (Yesterday)').item.json.target_date }}'::date;",
+        "options": {}
+      },
+      "id": "get-coaching-metrics",
+      "name": "Get Coaching Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1152, 304],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {"mode": "combine", "combineBy": "combineByPosition", "options": {}},
+      "id": "merge-metrics",
+      "name": "Merge Metrics",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1376, 208]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO seller_daily_metrics (\n  seller_id,\n  metric_date,\n  conversation_count,\n  avg_playbook_score,\n  avg_sentiment,\n  upsell_attempts,\n  upsell_successes,\n  coaching_tips_received,\n  coaching_tips_acted\n) VALUES (\n  '{{ $('Loop Sellers').item.json.seller_id }}',\n  '{{ $('Set Target Date (Yesterday)').item.json.target_date }}'::date,\n  {{ $json.conversation_count || 0 }},\n  {{ $json.avg_playbook_score || 0 }},\n  {{ $json.avg_sentiment || 0 }},\n  {{ $json.upsell_attempts || 0 }},\n  {{ $json.upsell_successes || 0 }},\n  {{ ($json.upsell_tips || 0) + ($json.objection_tips || 0) + ($json.closing_tips || 0) }},\n  {{ $json.tips_acted || 0 }}\n)\nON CONFLICT (seller_id, metric_date) DO UPDATE SET\n  conversation_count = EXCLUDED.conversation_count,\n  avg_playbook_score = EXCLUDED.avg_playbook_score,\n  avg_sentiment = EXCLUDED.avg_sentiment,\n  upsell_attempts = EXCLUDED.upsell_attempts,\n  upsell_successes = EXCLUDED.upsell_successes,\n  coaching_tips_received = EXCLUDED.coaching_tips_received,\n  coaching_tips_acted = EXCLUDED.coaching_tips_acted\nRETURNING id;",
+        "options": {}
+      },
+      "id": "save-daily-metrics",
+      "name": "Save Daily Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1600, 208],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {},
+      "id": "next-seller",
+      "name": "Next Seller",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1824, 208]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=-- Calculate and store daily rankings\nWITH ranked AS (\n  SELECT \n    seller_id,\n    store_id,\n    RANK() OVER (PARTITION BY store_id ORDER BY \n      (avg_playbook_score * 0.4 + avg_sentiment * 0.3 + \n       CASE WHEN conversation_count > 0 THEN (upsell_successes::float / conversation_count) * 0.3 ELSE 0 END) DESC\n    ) as store_rank,\n    RANK() OVER (ORDER BY \n      (avg_playbook_score * 0.4 + avg_sentiment * 0.3 + \n       CASE WHEN conversation_count > 0 THEN (upsell_successes::float / conversation_count) * 0.3 ELSE 0 END) DESC\n    ) as network_rank\n  FROM seller_daily_metrics\n  WHERE metric_date = '{{ $('Set Target Date (Yesterday)').item.json.target_date }}'::date\n)\nUPDATE seller_daily_metrics m\nSET \n  rank_in_store = r.store_rank,\n  rank_in_network = r.network_rank\nFROM ranked r\nWHERE m.seller_id = r.seller_id\n  AND m.metric_date = '{{ $('Set Target Date (Yesterday)').item.json.target_date }}'::date;",
+        "options": {}
+      },
+      "id": "calculate-rankings",
+      "name": "Calculate Rankings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2048, 304],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=-- Check for achievements\nWITH achievements AS (\n  SELECT \n    m.seller_id,\n    CASE \n      WHEN m.rank_in_store = 1 THEN 'top_seller_day'\n      WHEN m.avg_playbook_score >= 95 THEN 'playbook_master'\n      WHEN m.avg_sentiment >= 0.9 THEN 'sentiment_star'\n    END as achievement_type\n  FROM seller_daily_metrics m\n  WHERE m.metric_date = '{{ $('Set Target Date (Yesterday)').item.json.target_date }}'::date\n    AND (m.rank_in_store = 1 OR m.avg_playbook_score >= 95 OR m.avg_sentiment >= 0.9)\n)\nINSERT INTO seller_achievements (seller_id, achievement_type, achieved_at, metadata)\nSELECT \n  seller_id, \n  achievement_type, \n  NOW(),\n  jsonb_build_object('metric_date', '{{ $('Set Target Date (Yesterday)').item.json.target_date }}')\nFROM achievements\nWHERE achievement_type IS NOT NULL\nON CONFLICT DO NOTHING;",
+        "options": {}
+      },
+      "id": "check-achievements",
+      "name": "Check Achievements",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2272, 304],
+      "credentials": {"postgres": {"id": "Z5y2XHqs0Z8CMdY7", "name": "AudioInsights"}}
+    }
+  ],
+  "connections": {
+    "Daily at Midnight": {"main": [[{"node": "Set Target Date (Yesterday)", "type": "main", "index": 0}]]},
+    "Manual Trigger": {"main": [[{"node": "Set Target Date (Yesterday)", "type": "main", "index": 0}]]},
+    "Set Target Date (Yesterday)": {"main": [[{"node": "Get Active Sellers", "type": "main", "index": 0}]]},
+    "Get Active Sellers": {"main": [[{"node": "Loop Sellers", "type": "main", "index": 0}]]},
+    "Loop Sellers": {
+      "main": [
+        [{"node": "Calculate Rankings", "type": "main", "index": 0}],
+        [{"node": "Get Conversation Metrics", "type": "main", "index": 0}, {"node": "Get Coaching Metrics", "type": "main", "index": 0}]
+      ]
+    },
+    "Get Conversation Metrics": {"main": [[{"node": "Merge Metrics", "type": "main", "index": 0}]]},
+    "Get Coaching Metrics": {"main": [[{"node": "Merge Metrics", "type": "main", "index": 1}]]},
+    "Merge Metrics": {"main": [[{"node": "Save Daily Metrics", "type": "main", "index": 0}]]},
+    "Save Daily Metrics": {"main": [[{"node": "Next Seller", "type": "main", "index": 0}]]},
+    "Next Seller": {"main": [[{"node": "Loop Sellers", "type": "main", "index": 0}]]},
+    "Calculate Rankings": {"main": [[{"node": "Check Achievements", "type": "main", "index": 0}]]}
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": true,
+    "executionTimeout": 600
+  }
+}
